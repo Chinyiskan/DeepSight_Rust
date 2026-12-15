@@ -503,9 +503,19 @@ window.addEventListener('drop', (e) => e.preventDefault());
   }
 
 
+  // Tauri 2 entrega la posicion del drag en pixeles FISICOS; el DOM trabaja en pixeles CSS.
+  // Con escalado de Windows (125%, 150%...) sin esta conversion el punto cae fuera de la
+  // zona correcta y el drop se asigna mal o se pierde.
+  function toCssPoint(position) {
+    if (!position || typeof position.x !== 'number' || typeof position.y !== 'number') return null;
+    const dpr = window.devicePixelRatio || 1;
+    return { x: position.x / dpr, y: position.y / dpr };
+  }
+
   function findDropzoneClassIdFromPosition(position) {
-    if (!position) return null;
-    const elements = document.elementsFromPoint(position.x, position.y);
+    const pt = toCssPoint(position);
+    if (!pt) return null;
+    const elements = document.elementsFromPoint(pt.x, pt.y);
     for (const element of elements) {
       const dropzone = element.closest ? element.closest('.dropzone[data-class-drop]') : null;
       if (dropzone && dropzone.dataset.classDrop) {
@@ -513,6 +523,14 @@ window.addEventListener('drop', (e) => e.preventDefault());
       }
     }
     return null;
+  }
+
+  function isPositionOverTestDropzone(position) {
+    const pt = toCssPoint(position);
+    if (!pt) return false;
+    return document.elementsFromPoint(pt.x, pt.y).some(
+      (element) => element.closest && element.closest('#test-dropzone')
+    );
   }
 
   function collectPathsFromValue(value, paths) {
@@ -678,58 +696,66 @@ window.addEventListener('drop', (e) => e.preventDefault());
         clearDragState();
       });
 
-      await listenTauriEvent('tauri://drag-drop', async (event) => {
-        const payload = event && event.payload;
-        clearDragState();
-        if (!payload) return;
-        const classId = findDropzoneClassIdFromPosition(payload.position);
-        if (!classId) return;
-        await addPathsToClassId(classId, payload.paths || []);
-      });
+      // Dos canales entregan el mismo drop (evento nativo tauri://drag-drop y el
+      // file-drop-paths emitido desde Rust). Ambos convergen en handleNativeDrop, que
+      // ignora el segundo aviso del mismo drop.
+      let lastPosition = null;
+      let lastDropKey = '';
+      let lastDropAt = 0;
 
-      // Canal secundario robusto: rutas absolutas emitidas desde el handler
-      // WindowEvent::DragDrop de Rust. Se usa como fallback cuando tauri://drag-drop
-      // no entrega las rutas (race condition entre WebView y el OS en Windows).
-      let lastDropPosition = null;
       await listenTauriEvent('tauri://drag-over', (event) => {
         const pos = event && event.payload && event.payload.position;
-        if (pos) lastDropPosition = pos;
+        if (pos) lastPosition = pos;
       });
-      await listenTauriEvent('file-drop-paths', async (event) => {
-        const paths = event && event.payload;
+
+      async function handleNativeDrop(paths, position) {
         clearDragState();
         if (!Array.isArray(paths) || paths.length === 0) return;
 
-        // --- Enrutador por coordenadas ---
-        // Comprueba si la posición del drop cae dentro del panel de inferencia.
-        // getBoundingClientRect() devuelve coordenadas en espacio de viewport CSS,
-        // que coinciden con las coordenadas lógicas que Tauri reporta en Windows.
-        const testDz = el('test-dropzone');
-        if (testDz && lastDropPosition) {
-          const rect = testDz.getBoundingClientRect();
-          const { x, y } = lastDropPosition;
-          if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
-            // Drop sobre el panel de inferencia: cargar imagen y ejecutar inferencia
-            const imagePath = paths.find(isImagePath);
-            if (imagePath && loadTestImagePath(imagePath) && state.hasModel) {
-              await runInference();
-            } else if (imagePath) {
-              loadTestImagePath(imagePath);
-              logLine('Imagen de prueba cargada. Entrena un modelo para ejecutar inferencia.', 'info');
-            }
-            return; // No continuar hacia la lógica de clases
+        const key = paths.join('|');
+        const now = Date.now();
+        if (key === lastDropKey && now - lastDropAt < 1500) return;
+        lastDropKey = key;
+        lastDropAt = now;
+
+        const pos = position || lastPosition;
+
+        // 1) Drop sobre el panel de inferencia
+        if (isPositionOverTestDropzone(pos)) {
+          const imagePath = paths.find(isImagePath);
+          if (imagePath && loadTestImagePath(imagePath)) {
+            if (state.hasModel) await runInference();
+            else logLine('Imagen de prueba cargada. Entrena un modelo para ejecutar inferencia.', 'info');
+          } else {
+            logLine('El archivo soltado no es una imagen valida (jpg, png, bmp, webp, tif).', 'warning');
           }
+          return;
         }
 
-        // Drop fuera del panel de inferencia: enrutar a clases de entrenamiento
-        const classId = findDropzoneClassIdFromPosition(lastDropPosition) || null;
+        // 2) Drop sobre la zona de una clase
+        const classId = findDropzoneClassIdFromPosition(pos);
         if (classId) {
           await addPathsToClassId(classId, paths);
-        } else {
-          // No hay dropzone de clase bajo el cursor: agregar a la primera clase disponible
+          return;
+        }
+
+        // 3) Sin posicion fiable: primera clase. Con posicion pero fuera de toda zona: avisar.
+        if (!toCssPoint(pos)) {
           const firstClass = state.classes[0];
           if (firstClass) await addPathsToClassId(firstClass.id, paths);
+        } else {
+          logLine('Suelta las imagenes dentro de la zona "Arrastra imagenes aqui" de una clase.', 'warning');
         }
+      }
+
+      await listenTauriEvent('tauri://drag-drop', async (event) => {
+        const payload = event && event.payload;
+        if (!payload) return;
+        await handleNativeDrop(payload.paths, payload.position);
+      });
+
+      await listenTauriEvent('file-drop-paths', async (event) => {
+        await handleNativeDrop(event && event.payload, null);
       });
     } catch (e) {
       logLine('Listener nativo DragDrop no disponible: ' + e.message, 'warning');

@@ -17,6 +17,17 @@ os.environ["SYNC_WANDB"] = "0"
 CLASS_SEPARATOR = "\x1f"
 VALID_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
+# Pillow se importa a nivel de modulo (NO dentro de un try/except). Si se importa
+# dentro del try y falla, `except UnidentifiedImageError` revienta con
+# UnboundLocalError y oculta el error real (p. ej. "No module named 'PIL'").
+try:
+    from PIL import Image, UnidentifiedImageError
+    PIL_IMPORT_ERROR = None
+except Exception as _pil_exc:  # ImportError, DLL load failed, etc.
+    Image = None
+    UnidentifiedImageError = None
+    PIL_IMPORT_ERROR = _pil_exc
+
 
 def print_json(data):
     print(json.dumps(data, ensure_ascii=False), flush=True)
@@ -47,11 +58,12 @@ def count_images_per_class(dataset_path):
         return class_counts
     for class_dir in sorted(dataset_dir.iterdir()):
         if class_dir.is_dir():
-            count = 0
-            for ext in [".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"]:
-                count += len(list(class_dir.glob(f"*{ext}")))
-                count += len(list(class_dir.glob(f"*{ext.upper()}")))
-            class_counts[class_dir.name] = count
+            # Se filtra por sufijo en minusculas: en Windows glob("*.jpg") y
+            # glob("*.JPG") devuelven los mismos archivos y se contaban dos veces.
+            class_counts[class_dir.name] = sum(
+                1 for f in class_dir.iterdir()
+                if f.is_file() and f.suffix.lower() in VALID_IMAGE_EXT
+            )
     return class_counts
 
 
@@ -181,8 +193,12 @@ def is_image_file(path, log_fn=None):
     # Capa 4: apertura y verificación con Pillow
     # IMPORTANTE: verify() invalida el handle; no reutilizar el objeto Image.
     # La copia posterior usa shutil.copy2() sobre el Path, no sobre este handle.
+    if Image is None:
+        raise RuntimeError(
+            f"Pillow no esta disponible en este Python ({sys.executable}): "
+            f"{type(PIL_IMPORT_ERROR).__name__}: {PIL_IMPORT_ERROR}"
+        )
     try:
-        from PIL import Image, UnidentifiedImageError
         with Image.open(path) as img:
             img.verify()
         return True
@@ -427,6 +443,19 @@ def main():
             })
             sys.exit(1)
 
+        # Fallar rapido y claro si falta una dependencia, ANTES de copiar el dataset.
+        if PIL_IMPORT_ERROR is not None:
+            print_json({
+                "type": "error",
+                "message": (
+                    f"Pillow no se pudo importar con el Python en uso ({sys.executable}): "
+                    f"{type(PIL_IMPORT_ERROR).__name__}: {PIL_IMPORT_ERROR}. "
+                    f"Solucion: abre una terminal y ejecuta: "
+                    f"\"{sys.executable}\" -m pip install --upgrade pillow ultralytics"
+                )
+            })
+            sys.exit(1)
+
         dataset_path = sys.argv[1]
         project_root = sys.argv[2]  # Solo para logging; NO se usa como destino de escritura.
 
@@ -515,6 +544,17 @@ def main():
         # de donde este instalada la aplicacion.
         runs_output_dir = safe_output_dir
 
+        def _on_epoch_end(trainer):
+            try:
+                print_progress(int(trainer.epoch) + 1, hp["epochs"], "training")
+            except Exception:
+                pass
+
+        try:
+            model.add_callback("on_train_epoch_end", _on_epoch_end)
+        except Exception as cb_err:
+            print_log(f"No se pudo registrar el progreso por epoca: {cb_err}", "warning")
+
         results = model.train(
             data=str(prepared_dataset_path),
             epochs=hp["epochs"],
@@ -568,27 +608,22 @@ def main():
             safe_output_dir / "weights" / "last.pt",
         ])
 
-        # 4. Búsqueda por rglob en safe_output_dir (por si Ultralytics creó carpetas con sufijo)
-        for p in safe_output_dir.rglob("best.pt"):
-            if p.resolve() != final_output_path:
-                candidate_sources.append(p.resolve())
-        for p in safe_output_dir.rglob("last.pt"):
-            if p.resolve() != final_output_path:
-                candidate_sources.append(p.resolve())
+        def _usable(c):
+            try:
+                return c and c.exists() and c.is_file() and c.stat().st_size > 0
+            except OSError:
+                return False
 
-        # 5. Búsqueda en el directorio de trabajo (runs/...)
-        for p in Path.cwd().rglob("best.pt"):
-            if p.resolve() != final_output_path:
-                candidate_sources.append(p.resolve())
-        for p in Path.cwd().rglob("last.pt"):
-            if p.resolve() != final_output_path:
-                candidate_sources.append(p.resolve())
+        def _lazy_fallbacks():
+            # 4. rglob en safe_output_dir (carpetas con sufijo creadas por Ultralytics)
+            for name in ("best.pt", "last.pt"):
+                for p in safe_output_dir.rglob(name):
+                    if p.resolve() != final_output_path:
+                        yield p.resolve()
 
-        best_pt_source = None
-        for cand in candidate_sources:
-            if cand and cand.exists() and cand.is_file() and cand.stat().st_size > 0:
-                best_pt_source = cand
-                break
+        best_pt_source = next((c for c in candidate_sources if _usable(c)), None)
+        if best_pt_source is None:
+            best_pt_source = next((c for c in _lazy_fallbacks() if _usable(c)), None)
 
         if best_pt_source:
             shutil.copy2(str(best_pt_source), str(final_output_path))
