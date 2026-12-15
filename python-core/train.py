@@ -15,6 +15,7 @@ os.environ["WANDB_MODE"] = "disabled"
 os.environ["SYNC_WANDB"] = "0"
 
 CLASS_SEPARATOR = "\x1f"
+MIN_IMAGES_PER_CLASS = 2  # 1 para train + 1 para val; con 1 sola, val queda vacio
 VALID_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
 # Pillow se importa a nivel de modulo (NO dentro de un try/except). Si se importa
@@ -365,6 +366,12 @@ def prepare_classification_dataset(dataset_path, class_names):
                 f"{sorted(VALID_IMAGE_EXT)}"
             )
 
+        if len(valid_images) < MIN_IMAGES_PER_CLASS:
+            raise RuntimeError(
+                f"La clase '{class_name}' tiene {len(valid_images)} imagen(es) valida(s); "
+                f"se necesitan al menos {MIN_IMAGES_PER_CLASS} (train + val)."
+            )
+
         train_count, _ = split_counts(len(valid_images))
         folder_name = f"{idx:04d}_{sanitize_label(class_name)}"
         train_class_dir = train_root / folder_name
@@ -490,7 +497,28 @@ def main():
 
         print_log(f"Clases detectadas ({len(class_names)}): {', '.join(class_names)}", "info")
 
+        # Nombres que Windows/sanitize_label fusionan (Gato/gato, Perro!/Perro?).
+        seen = {}
+        for name in class_names:
+            key = sanitize_label(name).lower()
+            if key in seen:
+                print_json({
+                    "type": "error",
+                    "message": f"Las clases '{seen[key]}' y '{name}' colisionan "
+                               f"(mismo nombre en Windows). Renombra una de las dos."
+                })
+                sys.exit(1)
+            seen[key] = name
+
         class_counts = count_images_per_class(dataset_path)
+        too_few = [n for n, c in class_counts.items() if c < MIN_IMAGES_PER_CLASS]
+        if too_few:
+            print_json({
+                "type": "error",
+                "message": f"Cada clase necesita al menos {MIN_IMAGES_PER_CLASS} imagenes "
+                           f"(una queda para validacion). Faltan en: {', '.join(too_few)}"
+            })
+            sys.exit(1)
         print_log(f"Conteo por clase: {class_counts}", "info")
 
         hp = determine_hyperparameters(class_counts)
