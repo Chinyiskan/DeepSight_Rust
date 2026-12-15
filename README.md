@@ -2,7 +2,7 @@
 
 ![Tauri v2](https://img.shields.io/badge/Framework-Tauri%20v2-blue?logo=tauri)
 ![Rust](https://img.shields.io/badge/Backend-Rust%202021-orange?logo=rust)
-![Python](https://img.shields.io/badge/AI%20Engine-Python%203.10%2B-yellow?logo=python)
+![Python](https://img.shields.io/badge/AI%20Engine-Python%203.11%20%7C%203.12-yellow?logo=python)
 ![Ultralytics YOLO](https://img.shields.io/badge/YOLO-Ultralytics%20YOLO11%2Fv8-green)
 ![License](https://img.shields.io/badge/License-ISC-brightgreen)
 
@@ -20,7 +20,7 @@
 5. [Módulos Principales y Responsabilidades](#-módulos-principales-y-responsabilidades)
 6. [Interfaz IPC (Comandos y Eventos Tauri)](#-interfaz-ipc-comandos-y-eventos-tauri)
 7. [Flujo de Trabajo End-to-End (Data Flow)](#-flujo-de-trabajo-end-to-end-data-flow)
-8. [Configuración del Entorno y Ejecución](#-configuración-del-entorno-y-ejecución)
+8. [Requisitos para usuarios](#-requisitos-para-usuarios-alumnos) · [Configuración del Entorno y Ejecución](#-configuración-del-entorno-y-ejecución)
 9. [Guía y Protocolos para Agentes de IA](#-guía-y-protocolos-para-agentes-de-ia)
 
 ---
@@ -209,16 +209,31 @@ DeepSight_Rust/
 
 ---
 
+## ✅ Requisitos para usuarios (alumnos)
+
+DeepSight entrena **en tu propio computador y sin internet**. Antes de abrirlo necesitas dos cosas; la app las explica en la pestaña **Requisitos** y la primera vez muestra un aviso con estos mismos pasos.
+
+1. **Python 3.11 o 3.12** desde [python.org/downloads](https://www.python.org/downloads/). Al instalar, marca **"Add python.exe to PATH"**. No uses 3.13 ni 3.14: las librerías de IA aún no los soportan bien.
+2. **Librerías de IA.** Abre `cmd` (tecla Windows, escribe `cmd`, Enter) y ejecuta (necesita internet solo esta vez, descarga ~2 GB):
+   ```bash
+   python -m pip install --upgrade pillow ultralytics
+   ```
+3. Cierra y vuelve a abrir DeepSight. En la pestaña **Requisitos** los indicadores se ponen en verde.
+
+Reglas para entrenar: mínimo **2 clases**, mínimo **5 imágenes por clase** (mejor 30+), nombres de clase **distintos** (`Gato` y `gato` cuentan como el mismo), y abrir la app **sin** "Ejecutar como administrador". El modelo se guarda en una carpeta temporal: pulsa **Exportar modelo** al terminar o se pierde al cerrar. Equipo recomendado: 4 GB de RAM y 3 GB libres en disco. El entrenamiento usa CPU; con GPU NVIDIA se puede definir la variable de entorno `DEEPSIGHT_DEVICE=0`.
+
+---
+
 ## 🚀 Configuración del Entorno y Ejecución
 
 ### Requisitos Previos
 
 1. **Node.js** (v18+) y gestor de paquetes **pnpm** (`npm install -g pnpm`).
 2. **Rust** (edición 2021) instalado vía [rustup](https://rustup.rs/).
-3. **Python 3.10+** agregado al PATH del sistema.
+3. **Python 3.11 o 3.12** agregado al PATH del sistema.
 4. Paquetes Python necesarios:
    ```bash
-   pip install ultralytics torch torchvision pillow numpy
+   python -m pip install --upgrade pillow ultralytics
    ```
 
 ### Comandos de Desarrollo

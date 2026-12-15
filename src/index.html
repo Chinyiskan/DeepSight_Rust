@@ -85,6 +85,11 @@
       <span class="brand-version">v2.0</span>
     </div>
 
+    <nav class="toolbar-tabs" role="tablist">
+      <button id="tab-trainer" class="toolbar-tab active" role="tab" data-view="trainer">Entrenador</button>
+      <button id="tab-reqs" class="toolbar-tab" role="tab" data-view="reqs">Requisitos</button>
+    </nav>
+
     <div class="toolbar-center">
       <div id="hw-badge" class="hw-badge">
         <span class="status-indicator"></span>
@@ -111,7 +116,7 @@
     <span>Modo Administrador Detectado: Por seguridad de Windows (UIPI), el Arrastrar y Soltar esta inhabilitado. Ejecuta la app sin Administrador para arrastrar imagenes.</span>
   </div>
 
-  <main class="ide-workspace">
+  <main id="view-trainer" class="ide-workspace">
 
     <section class="ide-panel">
       <div class="panel-header">
@@ -227,6 +232,79 @@
     </section>
 
   </main>
+
+  <section id="view-reqs" class="reqs-view hidden"></section>
+
+  <div id="reqs-modal" class="training-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="reqs-modal-title">
+    <div class="training-modal reqs-modal">
+      <div class="training-modal-header">
+        <div id="reqs-modal-title" class="training-modal-title">Antes de empezar: lee esto</div>
+      </div>
+      <div id="reqs-modal-body" class="training-modal-body reqs-scroll"></div>
+      <div class="training-modal-footer reqs-footer">
+        <div id="reqs-countdown" class="training-modal-note"></div>
+        <button id="reqs-accept" class="ide-btn-primary" disabled>Entendido</button>
+      </div>
+    </div>
+  </div>
+
+  <template id="reqs-template">
+    <div class="reqs-content">
+      <p class="reqs-lead">DeepSight entrena la inteligencia artificial en <b>tu propio computador</b>, sin internet.
+        Para eso necesita dos cosas instaladas. Si falta una, <b>no va a funcionar</b>.</p>
+
+      <div class="reqs-step">
+        <div class="reqs-num">1</div>
+        <div class="reqs-step-body">
+          <h3>Instalar Python <span class="req-chip" data-req="python">comprobando...</span></h3>
+          <ol>
+            <li>Entra a <b>python.org/downloads</b> y descarga <b>Python 3.11 o 3.12</b>.</li>
+            <li>Abre el instalador y, <b>antes de pulsar "Install"</b>, marca la casilla de abajo que dice <b>"Add python.exe to PATH"</b>.</li>
+            <li>Pulsa "Install Now" y espera a que termine.</li>
+          </ol>
+          <p class="reqs-warn">No instales Python 3.13 ni 3.14: las librerias de IA todavia no funcionan bien con ellos.</p>
+        </div>
+      </div>
+
+      <div class="reqs-step">
+        <div class="reqs-num">2</div>
+        <div class="reqs-step-body">
+          <h3>Instalar las librerias de IA
+            <span class="req-chip" data-req="pillow">Pillow: ...</span>
+            <span class="req-chip" data-req="ultralytics">Ultralytics: ...</span>
+          </h3>
+          <ol>
+            <li>Pulsa la tecla <b>Windows</b>, escribe <b>cmd</b> y pulsa Enter. Se abre una ventana negra.</li>
+            <li>Copia este comando, pegalo en la ventana negra (clic derecho) y pulsa Enter:</li>
+          </ol>
+          <div class="reqs-cmd"><code>python -m pip install --upgrade pillow ultralytics</code><button class="reqs-copy ide-btn-secondary" type="button">Copiar</button></div>
+          <p>Necesita internet <b>solo esta vez</b> y puede tardar varios minutos (descarga unos 2 GB). Espera hasta que vuelva a aparecer el cursor.</p>
+        </div>
+      </div>
+
+      <div class="reqs-step">
+        <div class="reqs-num">3</div>
+        <div class="reqs-step-body">
+          <h3>Cerrar y volver a abrir DeepSight</h3>
+          <p>Asi detecta lo que acabas de instalar. En esta pestana los indicadores de arriba pasan a verde cuando todo esta bien.</p>
+        </div>
+      </div>
+
+      <div class="reqs-step">
+        <div class="reqs-num">!</div>
+        <div class="reqs-step-body">
+          <h3>Para que el entrenamiento salga bien</h3>
+          <ul>
+            <li>Crea <b>al menos 2 clases</b> y pon <b>minimo 5 imagenes en cada una</b> (mejor 30 o mas).</li>
+            <li>Cada clase debe tener un nombre <b>distinto</b> (no vale "Gato" y "gato").</li>
+            <li>Abre DeepSight de forma normal, <b>sin "Ejecutar como administrador"</b>, o no podras arrastrar imagenes.</li>
+            <li>Al terminar, pulsa <b>Exportar modelo</b>. Si no lo exportas, se pierde al cerrar.</li>
+            <li>Necesitas unos 4 GB de RAM y 3 GB libres en disco.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </template>
 
   <script>
     (function () {

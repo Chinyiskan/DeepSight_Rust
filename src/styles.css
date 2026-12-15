@@ -1057,3 +1057,52 @@ button:disabled {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }
 }
+
+/* ===== Pestanas y pagina de Requisitos ===== */
+.toolbar-tabs { display: flex; gap: 4px; margin-left: 16px; }
+.toolbar-tab {
+  background: transparent; color: var(--text-muted); border: 0;
+  border-bottom: 2px solid transparent; height: 42px; padding: 0 14px;
+  font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.toolbar-tab:hover { color: var(--text-main); }
+.toolbar-tab.active { color: var(--accent-blue); border-bottom-color: var(--accent-blue); }
+
+.reqs-view { flex: 1; overflow-y: auto; background: var(--bg-root); padding: 24px 16px; }
+.reqs-view .reqs-content { max-width: 760px; margin: 0 auto; }
+.reqs-scroll { overflow-y: auto; max-height: 60vh; }
+.reqs-modal { width: 720px; }
+.reqs-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.reqs-footer .ide-btn-primary { padding: 0 24px; }
+.reqs-footer .ide-btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.reqs-lead { font-size: 14px; line-height: 1.6; margin: 0 0 16px; color: var(--text-main); }
+.reqs-step {
+  display: flex; gap: 14px; background: var(--bg-panel);
+  border: 1px solid var(--border-color); border-radius: 8px;
+  padding: 14px 16px; margin-bottom: 12px;
+}
+.reqs-num {
+  flex: 0 0 30px; height: 30px; border-radius: 50%; background: var(--accent-blue);
+  color: #fff; font-weight: 700; display: flex; align-items: center; justify-content: center;
+}
+.reqs-step-body { flex: 1; font-size: 13px; line-height: 1.6; color: var(--text-main); }
+.reqs-step-body h3 { margin: 2px 0 8px; font-size: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.reqs-step-body ol, .reqs-step-body ul { margin: 0 0 8px; padding-left: 20px; }
+.reqs-step-body p { margin: 6px 0; }
+.reqs-warn { color: var(--accent-amber); font-weight: 600; }
+.reqs-cmd {
+  display: flex; align-items: center; gap: 8px; background: var(--terminal-bg);
+  border-radius: 6px; padding: 8px 10px; margin: 6px 0;
+}
+.reqs-cmd code { flex: 1; color: var(--terminal-text); font-family: 'JetBrainsMonoLocal', monospace; font-size: 12.5px; user-select: all; }
+.reqs-copy { height: 28px !important; padding: 0 12px; font-size: 12px !important; }
+
+.req-chip {
+  font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px;
+  background: var(--bg-card); color: var(--text-muted); border: 1px solid var(--border-color);
+}
+.req-chip.ok { color: var(--accent-green); border-color: var(--accent-green); }
+.req-chip.bad { color: var(--accent-red); border-color: var(--accent-red); }
+.req-chip.warn { color: var(--accent-amber); border-color: var(--accent-amber); }
+.card-title-input.input-invalid { border-color: var(--accent-red) !important; }

@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import shutil
+import random
 import re
 import tempfile
 import uuid
@@ -15,7 +16,9 @@ os.environ["WANDB_MODE"] = "disabled"
 os.environ["SYNC_WANDB"] = "0"
 
 CLASS_SEPARATOR = "\x1f"
-MIN_IMAGES_PER_CLASS = 2  # 1 para train + 1 para val; con 1 sola, val queda vacio
+# CPU por defecto (equipos bajos). Con GPU NVIDIA: variable de entorno DEEPSIGHT_DEVICE=0
+TRAIN_DEVICE = os.environ.get("DEEPSIGHT_DEVICE", "cpu")
+MIN_IMAGES_PER_CLASS = 5  # igual que el frontend y Rust; garantiza train y val con datos
 VALID_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
 # Pillow se importa a nivel de modulo (NO dentro de un try/except). Si se importa
@@ -372,6 +375,9 @@ def prepare_classification_dataset(dataset_path, class_names):
                 f"se necesitan al menos {MIN_IMAGES_PER_CLASS} (train + val)."
             )
 
+        # Mezcla con semilla fija: val no son siempre "las ultimas cargadas" y
+        # el resultado es reproducible entre ejecuciones.
+        random.Random(42).shuffle(valid_images)
         train_count, _ = split_counts(len(valid_images))
         folder_name = f"{idx:04d}_{sanitize_label(class_name)}"
         train_class_dir = train_root / folder_name
@@ -595,7 +601,7 @@ def main():
             scale=hp["scale"],
             hsv_v=hp["brightness"],
             pretrained=True,
-            device="cpu",
+            device=TRAIN_DEVICE,
             project=str(runs_output_dir),
             name="train_output",
             exist_ok=True

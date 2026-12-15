@@ -511,10 +511,22 @@ pub async fn run_training(
             if line.trim().is_empty() {
                 continue;
             }
+            // Ultralytics/tqdm escriben su progreso normal por stderr: solo se pinta
+            // como error lo que realmente lo parece.
+            let low = line.to_lowercase();
+            let level = if low.contains("error")
+                || low.contains("traceback")
+                || low.contains("exception")
+                || low.contains("failed")
+            {
+                "error"
+            } else {
+                "info"
+            };
             let _ = tx_stderr.send(ProcessOutput {
                 line_type: "log".to_string(),
                 content: serde_json::json!({
-                    "level": "error",
+                    "level": level,
                     "message": line
                 }),
                 raw: format!("[STDERR] {}", line),
@@ -634,63 +646,6 @@ pub async fn run_inference(
     }
 
     let classes_arg = join_class_names_for_arg(&class_names);
-
-    // ── PATH-DIAG: Registro diagnóstico de rutas antes de enviar a Python ──────
-    // Este bloque NO modifica ningún comportamiento. Solo observa y registra
-    // el estado exacto de las rutas en el lado Rust para comparar con lo que
-    // Python recibe. Si el error de suffix ocurre, los logs aquí permitirán
-    // identificar exactamente dónde se corrompe la ruta.
-    {
-        let model_lossy = model_path.to_string_lossy();
-        let image_lossy = image_path.to_string_lossy();
-        let model_canon = std::fs::canonicalize(&model_path)
-            .map(|p| format!("{:?}", p))
-            .unwrap_or_else(|e| format!("Err({})", e));
-        let image_canon = std::fs::canonicalize(&image_path)
-            .map(|p| format!("{:?}", p))
-            .unwrap_or_else(|e| format!("Err({})", e));
-
-        eprintln!("[PATH-DIAG] === model_path ===");
-        eprintln!("[PATH-DIAG] raw PathBuf {{:?}}    : {:?}", model_path);
-        eprintln!("[PATH-DIAG] display               : {}", model_path.display());
-        eprintln!("[PATH-DIAG] to_string_lossy       : {}", model_lossy);
-        eprintln!("[PATH-DIAG] exists()              : {}", model_path.exists());
-        eprintln!("[PATH-DIAG] is_file()             : {}", model_path.is_file());
-        eprintln!(
-            "[PATH-DIAG] extension()           : {:?}",
-            model_path.extension().and_then(|e| e.to_str())
-        );
-        eprintln!("[PATH-DIAG] canonicalize()        : {}", model_canon);
-        eprintln!("[PATH-DIAG] has_root()            : {}", model_path.has_root());
-        eprintln!("[PATH-DIAG] is_absolute()         : {}", model_path.is_absolute());
-
-        eprintln!("[PATH-DIAG] === image_path ===");
-        eprintln!("[PATH-DIAG] raw PathBuf {{:?}}    : {:?}", image_path);
-        eprintln!("[PATH-DIAG] display               : {}", image_path.display());
-        eprintln!("[PATH-DIAG] to_string_lossy       : {}", image_lossy);
-        eprintln!("[PATH-DIAG] exists()              : {}", image_path.exists());
-        eprintln!("[PATH-DIAG] is_file()             : {}", image_path.is_file());
-        eprintln!(
-            "[PATH-DIAG] extension()           : {:?}",
-            image_path.extension().and_then(|e| e.to_str())
-        );
-        eprintln!("[PATH-DIAG] canonicalize()        : {}", image_canon);
-
-        // Detectar posibles problemas antes de que Python los vea
-        if model_lossy.ends_with('/') || model_lossy.ends_with('\\') {
-            eprintln!("[PATH-DIAG] ⚠ ALERTA: model_path termina con separador de directorio");
-        }
-        if model_lossy.starts_with(r"\\?\") {
-            eprintln!("[PATH-DIAG] ⚠ ALERTA: model_path tiene prefijo UNC \\\\?\\");
-        }
-        if model_lossy.contains('\u{FFFD}') {
-            eprintln!("[PATH-DIAG] ⚠ ALERTA: model_path contiene U+FFFD (reemplazo lossy UTF-8)");
-        }
-        if image_lossy.ends_with('/') || image_lossy.ends_with('\\') {
-            eprintln!("[PATH-DIAG] ⚠ ALERTA: image_path termina con separador de directorio");
-        }
-    }
-    // ── FIN PATH-DIAG ─────────────────────────────────────────────────────────
 
     let mut cmd = TokioCommand::new(&python_cmd);
     cmd.arg(&infer_script)
@@ -824,7 +779,10 @@ fn parse_python_line(line: &str) -> ProcessOutput {
     }
 }
 
-pub fn cleanup_temp_files(project_root: &Path, temp_dataset: &Path) {
+pub fn cleanup_temp_files(_project_root: &Path, temp_dataset: &Path) {
+    // Solo se borra lo que creo esta ejecucion (dataset temporal). Las carpetas
+    // `runs*`/`train_output` de la raiz del proyecto NO se tocan: en desarrollo
+    // esa raiz es el repositorio del usuario.
     if temp_dataset.exists() && temp_dataset.as_os_str().len() > 0 {
         if let Err(e) = std::fs::remove_dir_all(temp_dataset) {
             eprintln!(
@@ -834,68 +792,32 @@ pub fn cleanup_temp_files(project_root: &Path, temp_dataset: &Path) {
             );
         }
     }
-
-    let runs_dir = project_root.join("train_output");
-    if runs_dir.exists() {
-        if let Err(e) = std::fs::remove_dir_all(&runs_dir) {
-            eprintln!(
-                "[cleanup] No se pudo borrar runs {}: {}",
-                runs_dir.display(),
-                e
-            );
-        }
-    }
-
-    if let Ok(entries) = std::fs::read_dir(project_root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if name.starts_with("runs") {
-                        if let Err(e) = std::fs::remove_dir_all(&path) {
-                            eprintln!(
-                                "[cleanup] No se pudo borrar carpeta runs {}: {}",
-                                path.display(),
-                                e
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
-pub fn cleanup_legacy_temp_at_startup(project_root: &Path) {
-    // Limpiar sesiones huérfanas de DeepSight en la carpeta temporal del SO.
+/// Borra sesiones huerfanas en `%TEMP%\DeepSight`, pero solo las de mas de 24 h:
+/// una segunda instancia de la app no debe matar el entrenamiento de la primera.
+pub fn cleanup_legacy_temp_at_startup(_project_root: &Path) {
     let sys_temp_root = std::env::temp_dir().join("DeepSight");
-    if sys_temp_root.exists() {
-        match std::fs::read_dir(&sys_temp_root) {
-            Ok(entries) => {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        let _ = std::fs::remove_dir_all(&path);
-                    } else {
-                        let _ = std::fs::remove_file(&path);
-                    }
-                }
-            }
-            Err(_) => {}
+    let Ok(entries) = std::fs::read_dir(&sys_temp_root) else {
+        return;
+    };
+    let max_age = std::time::Duration::from_secs(24 * 60 * 60);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .map(|age| age > max_age)
+            .unwrap_or(false);
+        if !is_old {
+            continue;
         }
-    }
-
-    // Limpiar carpetas de runs/train_output heredadas junto al binario.
-    if let Ok(entries) = std::fs::read_dir(project_root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if name.starts_with("runs") || name == "train_output" {
-                        let _ = std::fs::remove_dir_all(&path);
-                    }
-                }
-            }
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
         }
     }
 }

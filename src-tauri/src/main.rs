@@ -17,6 +17,8 @@ use crate::process::{
 };
 use crate::system_info::SystemInfo;
 
+const MIN_IMAGES_PER_CLASS: usize = 5;
+
 #[derive(Default)]
 struct AppState {
     latest_best_pt: Mutex<Option<String>>,
@@ -64,6 +66,20 @@ async fn check_python() -> Result<SanitizeResult, String> {
         original: cmd.clone(),
         sanitized: cmd,
     })
+}
+
+#[tauri::command]
+async fn is_elevated() -> bool {
+    tokio::task::spawn_blocking(crate::system_info::is_elevated)
+        .await
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+async fn check_dependencies() -> Result<crate::system_info::DependencyReport, String> {
+    tokio::task::spawn_blocking(crate::system_info::check_dependencies)
+        .await
+        .map_err(|e| format!("Error interno: {}", e))
 }
 
 #[tauri::command]
@@ -118,15 +134,27 @@ async fn start_training(
         return Err("No hay imagenes. Agrega al menos una por clase.".to_string());
     }
 
+    let mut seen_names = std::collections::HashSet::new();
+    for c in &classes {
+        if !seen_names.insert(sanitize_filename(c.name.trim()).to_lowercase()) {
+            return Err(format!(
+                "Hay dos clases con nombre igual o muy parecido a '{}'. Renombra una.",
+                c.name.trim()
+            ));
+        }
+    }
+
     for c in &classes {
         let trimmed_name = c.name.trim();
         if trimmed_name.is_empty() {
             return Err("Hay una clase con nombre vacio.".to_string());
         }
-        if c.images.is_empty() {
+        if c.images.len() < MIN_IMAGES_PER_CLASS {
             return Err(format!(
-                "La clase '{}' no tiene ninguna imagen. Agrega al menos 1.",
-                trimmed_name
+                "La clase '{}' tiene {} imagen(es). Se necesitan al menos {} por clase.",
+                trimmed_name,
+                c.images.len(),
+                MIN_IMAGES_PER_CLASS
             ));
         }
         for p in &c.images {
@@ -139,11 +167,25 @@ async fn start_training(
         }
     }
 
+    let project_root = resolve_project_root().map_err(|e| {
+        format!(
+            "No se pudo resolver la raiz del proyecto para entrenamiento: {}",
+            e
+        )
+    })?;
+
+    // Comprobacion y marca atomicas: dos clics seguidos no pueden lanzar dos entrenamientos.
     {
         let mut training_guard = state
             .is_training
             .lock()
             .map_err(|e| format!("Estado bloqueado: {}", e))?;
+        if *training_guard {
+            return Ok(StartTrainingResponse {
+                success: false,
+                message: "Ya hay un entrenamiento en curso".to_string(),
+            });
+        }
         *training_guard = true;
     }
 
@@ -169,19 +211,17 @@ async fn start_training(
     let class_names: Vec<String> = class_tuples.iter().map(|(n, _)| n.clone()).collect();
 
     {
-        let mut names_guard = state
-            .latest_class_names
-            .lock()
-            .map_err(|e| format!("Estado bloqueado: {}", e))?;
+        let mut names_guard = match state.latest_class_names.lock() {
+            Ok(g) => g,
+            Err(e) => {
+                if let Ok(mut t) = state.is_training.lock() {
+                    *t = false;
+                }
+                return Err(format!("Estado bloqueado: {}", e));
+            }
+        };
         *names_guard = class_names.clone();
     }
-
-    let project_root = resolve_project_root().map_err(|e| {
-        format!(
-            "No se pudo resolver la raiz del proyecto para entrenamiento: {}",
-            e
-        )
-    })?;
 
     let (tx, mut rx) = mpsc::unbounded_channel::<ProcessOutput>();
 
@@ -560,6 +600,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_system_info,
             check_python,
+            is_elevated,
+            check_dependencies,
             sanitize_name,
             has_trained_model,
             start_training,

@@ -114,3 +114,66 @@ pub fn check_ram_sufficient(required_mb: u64) -> bool {
     let available = sys.available_memory() / 1024 / 1024;
     available >= required_mb
 }
+
+/// Estado de Python y sus librerias, para la pestana "Requisitos".
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DependencyReport {
+    pub python_found: bool,
+    pub python_version: String,
+    pub pillow: Option<String>,
+    pub ultralytics: Option<String>,
+}
+
+/// Pregunta al mismo Python que usara el entrenamiento. Usa find_spec/metadata
+/// (no `import`) para no cargar torch: responde en menos de un segundo.
+pub fn check_dependencies() -> DependencyReport {
+    use std::process::Command;
+
+    let Ok(py) = crate::process::find_python_interpreter() else {
+        return DependencyReport::default();
+    };
+    const SCRIPT: &str = "import sys, importlib.metadata as m\n\
+def v(n):\n\
+    try: return m.version(n)\n\
+    except Exception: return ''\n\
+print(sys.version.split()[0]); print(v('pillow')); print(v('ultralytics'))";
+
+    let mut cmd = Command::new(&py);
+    cmd.args(["-c", SCRIPT]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let Ok(out) = cmd.output() else {
+        return DependencyReport::default();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut it = text.lines().map(|l| l.trim().to_string());
+    let python_version = it.next().unwrap_or_default();
+    let non_empty = |s: Option<String>| s.filter(|x| !x.is_empty());
+    DependencyReport {
+        python_found: !python_version.is_empty(),
+        python_version,
+        pillow: non_empty(it.next()),
+        ultralytics: non_empty(it.next()),
+    }
+}
+
+/// true si la app corre elevada (administrador). Con UIPI, Windows bloquea el
+/// arrastre desde el Explorador hacia una app elevada.
+pub fn is_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // S-1-16-12288 = nivel de integridad "High" (proceso elevado).
+        return std::process::Command::new("whoami")
+            .arg("/groups")
+            .creation_flags(0x08000000)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains("S-1-16-12288"))
+            .unwrap_or(false);
+    }
+    #[cfg(not(windows))]
+    false
+}

@@ -31,6 +31,9 @@ window.addEventListener('drop', (e) => e.preventDefault());
   ];
 
   const TOTAL_EPOCHS_FALLBACK = 15;
+  const MIN_IMAGES_PER_CLASS = 5;
+  const REQS_SEEN_KEY = 'deepsight_reqs_seen_v1';
+  const REQS_WAIT_SECONDS = 90;
 
   const state = {
     classes: [],
@@ -42,6 +45,8 @@ window.addEventListener('drop', (e) => e.preventDefault());
     tipTimerId: null,
     currentTipIndex: 0,
     isAdmin: false,
+    exported: false,
+    forceClose: false,
   };
 
   function el(id) {
@@ -165,6 +170,26 @@ window.addEventListener('drop', (e) => e.preventDefault());
     }).catch(() => {
       alert(opts.message || opts.title || '');
     });
+  }
+
+  // Misma normalizacion que Rust (sanitize_filename): sin acentos, sin simbolos, sin mayusculas.
+  // "Gato"/"gato", "Perro!"/"Perro?" o "Arbol"/"Árbol" acaban en la misma carpeta en Windows.
+  function classKey(name) {
+    return String(name || '')
+      .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^\w.\- ]/g, '_').trim().toLowerCase();
+  }
+
+  function findDuplicateClassNames() {
+    const seen = new Map();
+    const dups = new Set();
+    for (const c of state.classes) {
+      const key = classKey(c.name);
+      if (!key) continue;
+      if (seen.has(key)) { dups.add(seen.get(key)); dups.add(c.name.trim()); }
+      else seen.set(key, c.name.trim());
+    }
+    return Array.from(dups);
   }
 
   function escapeHtml(str) {
@@ -323,6 +348,7 @@ window.addEventListener('drop', (e) => e.preventDefault());
     input.addEventListener('input', () => {
       cls.name = input.value || ('Clase_' + state.classes.indexOf(cls));
       updateTrainBadge();
+      input.classList.toggle('input-invalid', findDuplicateClassNames().includes(cls.name.trim()));
     });
 
     const del = document.createElement('button');
@@ -770,6 +796,7 @@ window.addEventListener('drop', (e) => e.preventDefault());
 
     const total = state.classes.reduce((s, c) => s + c.images.length, 0);
     const validClasses = state.classes.filter(c => c.images.length >= 1 && c.name.trim().length > 0);
+    const dups = findDuplicateClassNames();
 
     if (state.classes.length === 0) {
       dot.style.backgroundColor = 'var(--text-muted)';
@@ -790,17 +817,27 @@ window.addEventListener('drop', (e) => e.preventDefault());
       return;
     }
 
+    if (dups.length > 0) {
+      dot.style.backgroundColor = 'var(--accent-red)';
+      txt.textContent = `Nombres repetidos o muy parecidos: ${dups.join(', ')}`;
+      btn.disabled = true;
+      return;
+    }
+
     const minPerClass = Math.min.apply(null, validClasses.map(c => c.images.length));
+    if (minPerClass < MIN_IMAGES_PER_CLASS) {
+      dot.style.backgroundColor = 'var(--accent-amber)';
+      txt.textContent = `Cada clase necesita minimo ${MIN_IMAGES_PER_CLASS} imagenes (la mas corta tiene ${minPerClass})`;
+      btn.disabled = true;
+      return;
+    }
 
     if (minPerClass >= 30) {
       dot.style.backgroundColor = 'var(--accent-green)';
       txt.textContent = `Modo Precision (≥30 img/clase) · ${total} totales`;
-    } else if (minPerClass >= 5) {
+    } else {
       dot.style.backgroundColor = 'var(--accent-blue)';
       txt.textContent = `Modo Rapido (<30 img/clase) · ${total} totales · augmentation agresivo`;
-    } else {
-      dot.style.backgroundColor = 'var(--accent-amber)';
-      txt.textContent = `Muy pocas imagenes (recomendado ≥5/clase) · ${total} totales`;
     }
     btn.disabled = false;
   }
@@ -986,7 +1023,26 @@ window.addEventListener('drop', (e) => e.preventDefault());
       if (classesToSend.length < 2) {
         showDialog({
           title: 'Faltan datos',
-          message: 'Necesitas al menos 2 clases con al menos 1 imagen cada una.',
+          message: 'Necesitas al menos 2 clases con imagenes.',
+          kind: 'warning',
+        });
+        return;
+      }
+      const dups = findDuplicateClassNames();
+      if (dups.length > 0) {
+        showDialog({
+          title: 'Nombres de clase repetidos',
+          message: 'Estas clases se confunden entre si (mayusculas, acentos o simbolos distintos pero mismo nombre en Windows):\n\n' + dups.join('\n') + '\n\nRenombra para que cada una sea distinta.',
+          kind: 'warning',
+        });
+        return;
+      }
+      const tooFew = classesToSend.filter(c => c.images.length < MIN_IMAGES_PER_CLASS);
+      if (tooFew.length > 0) {
+        showDialog({
+          title: 'Faltan imagenes',
+          message: `Cada clase necesita al menos ${MIN_IMAGES_PER_CLASS} imagenes. Les faltan a:\n\n` +
+            tooFew.map(c => `${c.name} (${c.images.length})`).join('\n'),
           kind: 'warning',
         });
         return;
@@ -1087,6 +1143,7 @@ window.addEventListener('drop', (e) => e.preventDefault());
             .catch(() => false);
         }
         if (success) {
+          state.exported = true;
           logLine('Modelo exportado a: ' + savePath, 'success');
           showDialog({
             title: 'Exportado!',
@@ -1232,6 +1289,7 @@ window.addEventListener('drop', (e) => e.preventDefault());
         if (r.success && r.best_pt_path) {
           state.hasModel = true;
           state.bestPtPath = r.best_pt_path;
+          state.exported = false;
           const exp = el('btn-export');
           if (exp) exp.disabled = false;
           logLine('ENTRENAMIENTO FINALIZADO! Modelo en: ' + r.best_pt_path, 'success');
@@ -1270,11 +1328,130 @@ window.addEventListener('drop', (e) => e.preventDefault());
     });
   }
 
+  // ---------- Pestanas, requisitos y aviso de primer uso ----------
+  function renderRequirements(container) {
+    const tpl = el('reqs-template');
+    if (!tpl || !container) return;
+    container.innerHTML = '';
+    container.appendChild(tpl.content.cloneNode(true));
+    container.querySelectorAll('.reqs-copy').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const text = btn.parentElement.querySelector('code').textContent;
+        try {
+          await navigator.clipboard.writeText(text);
+          btn.textContent = 'Copiado!';
+        } catch (_) {
+          btn.textContent = 'Selecciona y copia';
+        }
+        setTimeout(() => { btn.textContent = 'Copiar'; }, 2000);
+      });
+    });
+  }
+
+  function setChip(name, cls, text) {
+    document.querySelectorAll(`.req-chip[data-req="${name}"]`).forEach((chip) => {
+      chip.className = 'req-chip ' + cls;
+      chip.textContent = text;
+    });
+  }
+
+  async function refreshRequirements() {
+    renderRequirements(el('view-reqs'));
+    renderRequirements(el('reqs-modal-body'));
+    if (!hasTauri()) return;
+    try {
+      const r = await invokeTauri('check_dependencies');
+      if (!r.python_found) {
+        setChip('python', 'bad', 'Python: NO instalado');
+        setChip('pillow', 'bad', 'Pillow: ?');
+        setChip('ultralytics', 'bad', 'Ultralytics: ?');
+        return;
+      }
+      const minor = parseInt((r.python_version.split('.')[1] || '0'), 10);
+      const badVersion = minor >= 13 || minor < 10;
+      setChip('python', badVersion ? 'warn' : 'ok',
+        `Python ${r.python_version}` + (badVersion ? ' (usa 3.11 o 3.12)' : ' OK'));
+      setChip('pillow', r.pillow ? 'ok' : 'bad', r.pillow ? `Pillow ${r.pillow} OK` : 'Pillow: FALTA');
+      setChip('ultralytics', r.ultralytics ? 'ok' : 'bad',
+        r.ultralytics ? `Ultralytics ${r.ultralytics} OK` : 'Ultralytics: FALTA');
+    } catch (_) {}
+  }
+
+  function bindTabs() {
+    const views = { trainer: el('view-trainer'), reqs: el('view-reqs') };
+    document.querySelectorAll('.toolbar-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.toolbar-tab').forEach((t) => t.classList.toggle('active', t === tab));
+        Object.entries(views).forEach(([k, v]) => v && v.classList.toggle('hidden', k !== tab.dataset.view));
+        if (tab.dataset.view === 'reqs') refreshRequirements();
+      });
+    });
+  }
+
+  // Primera vez: ventana que no se puede cerrar hasta pasado el tiempo de lectura.
+  function maybeShowFirstRunModal() {
+    let seen = false;
+    try { seen = localStorage.getItem(REQS_SEEN_KEY) === '1'; } catch (_) {}
+    if (seen) return;
+    const modal = el('reqs-modal');
+    const accept = el('reqs-accept');
+    const countdown = el('reqs-countdown');
+    if (!modal || !accept) return;
+    // Esc no puede cerrarla; no hay boton X ni clic-fuera.
+    modal.addEventListener('keydown', (e) => e.preventDefault());
+    setTimeout(() => {
+      modal.classList.remove('hidden');
+      let left = REQS_WAIT_SECONDS;
+      const tick = () => {
+        if (left > 0) {
+          countdown.textContent = `Lee con calma: podras continuar en ${left} s`;
+          left--;
+        } else {
+          clearInterval(timer);
+          countdown.textContent = 'Ya puedes continuar.';
+          accept.disabled = false;
+        }
+      };
+      const timer = setInterval(tick, 1000);
+      tick();
+    }, hasTauri() ? 1500 : 600);
+    accept.addEventListener('click', () => {
+      try { localStorage.setItem(REQS_SEEN_KEY, '1'); } catch (_) {}
+      modal.classList.add('hidden');
+    });
+  }
+
+  // El modelo vive en %TEMP% y se borra: avisar al cerrar si no se exporto.
+  async function bindCloseWarning() {
+    const tauri = getTauriGlobal();
+    const win = tauri && tauri.window && tauri.window.getCurrentWindow
+      ? tauri.window.getCurrentWindow() : null;
+    if (!win || typeof win.onCloseRequested !== 'function') return;
+    await win.onCloseRequested(async (event) => {
+      const training = !el('training-overlay').classList.contains('hidden');
+      if (state.forceClose || training || !state.hasModel || state.exported) return;
+      event.preventDefault();
+      let ok = false;
+      try {
+        ok = await tauri.dialog.confirm(
+          'Entrenaste un modelo pero no lo has exportado. Si cierras ahora se perdera.\n\nCerrar de todas formas?',
+          { title: 'Modelo sin exportar', kind: 'warning' }
+        );
+      } catch (_) { ok = true; }
+      if (ok) {
+        state.forceClose = true;
+        win.close();
+      }
+    });
+  }
+
   async function boot() {
     const hwTxt = el('hw-info-text');
     if (hwTxt) hwTxt.textContent = 'Iniciando...';
     bindThemeToggle();
     bindClearLog();
+    bindTabs();
+    bindCloseWarning();
     bindTrainButton();
     bindExportButton();
     bindTestDropzone();
@@ -1297,12 +1474,12 @@ window.addEventListener('drop', (e) => e.preventDefault());
             showDialog({
               title: 'Python no detectado',
               message:
-                'No se detecto Python 3.10+ en el PATH del sistema.\n\n' +
-                'Para entrenar modelos necesitas instalar Python desde:\n' +
+                'No se detecto Python en el PATH del sistema.\n\n' +
+                'Para entrenar modelos instala Python 3.11 o 3.12 desde:\n' +
                 'https://www.python.org/downloads/\n\n' +
                 'IMPORTANTE: Marca "Add Python to PATH" durante la instalacion.\n\n' +
                 'Luego instala dependencias:\n' +
-                'pip install ultralytics',
+                'python -m pip install --upgrade pillow ultralytics\n\nMas detalle en la pestana "Requisitos".',
               kind: 'error',
             });
           }, 700);
@@ -1313,11 +1490,15 @@ window.addEventListener('drop', (e) => e.preventDefault());
       }
 
       try {
+        state.isAdmin = await invokeTauri('is_elevated');
         setAdminBanner(state.isAdmin);
       } catch (_) {}
     } else {
       if (hwTxt) hwTxt.textContent = 'Modo navegador (sin Tauri)';
     }
+
+    refreshRequirements();
+    maybeShowFirstRunModal();
 
     el('btn-add-class').addEventListener('click', () => createClassCard());
     createClassCard();
