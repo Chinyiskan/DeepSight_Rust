@@ -15,6 +15,8 @@ use uuid::Uuid;
 const CLASS_SEPARATOR: &str = "\x1f";
 static RE_ACCENTS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\u{0300}-\u{036f}]").expect("static regex valida"));
+static RE_ANSI: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").expect("static regex valida"));
 static RE_ILLEGAL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[^\w\.\- ]").expect("static regex valida"));
 
@@ -86,6 +88,24 @@ pub fn find_python_interpreter() -> Result<String> {
     ))
 }
 
+/// canonicalize() sin el prefijo `\\?\` de Windows: Python y algunas librerias
+/// (glob, rutas relativas de Ultralytics) no lo manejan bien.
+fn canonical(p: &Path) -> std::io::Result<PathBuf> {
+    let c = std::fs::canonicalize(p)?;
+    let s = c.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => Ok(PathBuf::from(rest)),
+        _ => Ok(c),
+    }
+}
+
+/// Limpia una linea de stderr: tqdm reescribe con `\r` (nos quedamos con el ultimo
+/// estado) y Ultralytics mete codigos ANSI de color/borrado.
+fn clean_terminal_line(line: &str) -> String {
+    let last = line.rsplit('\r').find(|s| !s.trim().is_empty()).unwrap_or("");
+    RE_ANSI.replace_all(last, "").trim_end().to_string()
+}
+
 /// Resuelve la carpeta `python-core` usando la API de recursos de Tauri v2.
 ///
 /// Orden de búsqueda:
@@ -98,11 +118,11 @@ pub fn resolve_python_core_dir_with_app(app: &AppHandle) -> PathBuf {
     if let Ok(res_dir) = app.path().resource_dir() {
         let candidate = res_dir.join("python-core");
         if candidate.join("train.py").exists() {
-            return std::fs::canonicalize(&candidate).unwrap_or(candidate);
+            return canonical(&candidate).unwrap_or(candidate);
         }
         // Algunos empaquetadores aplanan resources/ directamente
         if res_dir.join("train.py").exists() {
-            return std::fs::canonicalize(&res_dir).unwrap_or(res_dir);
+            return canonical(&res_dir).unwrap_or(res_dir);
         }
     }
 
@@ -127,7 +147,7 @@ pub fn resolve_python_core_dir_with_app(app: &AppHandle) -> PathBuf {
             }
             let candidate = buf.join("python-core");
             if candidate.join("train.py").exists() {
-                return std::fs::canonicalize(&candidate).unwrap_or(candidate);
+                return canonical(&candidate).unwrap_or(candidate);
             }
         }
     }
@@ -164,13 +184,13 @@ pub fn resolve_project_root() -> Result<PathBuf> {
             }
 
             if ancestor.join("python-core").join("train.py").exists() {
-                return Ok(std::fs::canonicalize(&ancestor_buf).unwrap_or(ancestor_buf));
+                return Ok(canonical(&ancestor_buf).unwrap_or(ancestor_buf));
             }
         }
     }
 
     let fallback = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    Ok(std::fs::canonicalize(&fallback).unwrap_or(fallback))
+    Ok(canonical(&fallback).unwrap_or(fallback))
 }
 
 #[allow(dead_code)]
@@ -183,7 +203,7 @@ pub fn resolve_python_core_dir(project_root: &Path) -> PathBuf {
     for c in candidates {
         let train_script = c.join("train.py");
         if train_script.exists() {
-            return std::fs::canonicalize(&c).unwrap_or(c);
+            return canonical(&c).unwrap_or(c);
         }
     }
     project_root.join("python-core")
@@ -515,7 +535,7 @@ pub async fn run_training(
         let mut reader = BufReader::new(stderr);
         let mut buf = Vec::new();
         while reader.read_until(b'\n', &mut buf).await.map_or(false, |n| n > 0) {
-            let line = String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_string();
+            let line = clean_terminal_line(&String::from_utf8_lossy(&buf));
             buf.clear();
             if line.trim().is_empty() {
                 continue;
@@ -682,28 +702,21 @@ pub async fn run_inference(
         .with_context(|| "No se pudo obtener salida de la inferencia Python")?;
 
     let stderr_str = String::from_utf8_lossy(&output.stderr).to_string();
-
-    if !output.status.success() {
-        return Ok(InferenceResult {
-            success: false,
-            class_name: None,
-            confidence: None,
-            class_index: None,
-            top_predictions: None,
-            error_message: Some(if stderr_str.is_empty() {
+    // Si infer.py fallo, su mensaje claro va en stdout como {"type":"error"}; el
+    // stderr (ultima linea de un traceback) es solo el plan B.
+    let stderr_fallback = || {
+        stderr_str
+            .lines()
+            .map(clean_terminal_line)
+            .filter(|l| !l.trim().is_empty())
+            .last()
+            .unwrap_or_else(|| {
                 format!(
                     "Error ejecutando inferencia (codigo {:?})",
                     output.status.code()
                 )
-            } else {
-                stderr_str
-                    .lines()
-                    .last()
-                    .unwrap_or("Error desconocido")
-                    .to_string()
-            }),
-        });
-    }
+            })
+    };
 
     let stdout_str = String::from_utf8_lossy(&output.stdout).to_string();
     let mut last_result: Option<InferenceResult> = None;
@@ -737,9 +750,9 @@ pub async fn run_inference(
         }
     }
 
-    if let Some(r) = last_result {
+    if let (Some(r), true) = (last_result, output.status.success()) {
         Ok(r)
-    } else if let Some(e) = last_error {
+    } else if let Some(e) = last_error.or_else(|| (!output.status.success()).then(stderr_fallback)) {
         Ok(InferenceResult {
             success: false,
             class_name: None,

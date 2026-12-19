@@ -82,6 +82,18 @@ window.addEventListener('drop', (e) => e.preventDefault());
     return null;
   }
 
+  // Los Err(String) de Rust llegan como string, no como Error: e.message seria undefined.
+  function errMsg(e) {
+    if (!e) return 'Error desconocido';
+    if (typeof e === 'string') return e;
+    return e.message || String(e);
+  }
+
+  function isTraining() {
+    const ov = el('training-overlay');
+    return !!ov && !ov.classList.contains('hidden');
+  }
+
   function invokeTauri(cmd, args) {
     const core = getTauriCore();
     if (core) {
@@ -172,12 +184,14 @@ window.addEventListener('drop', (e) => e.preventDefault());
     });
   }
 
-  // Misma normalizacion que Rust (sanitize_filename): sin acentos, sin simbolos, sin mayusculas.
-  // "Gato"/"gato", "Perro!"/"Perro?" o "Arbol"/"Árbol" acaban en la misma carpeta en Windows.
+  // Misma normalizacion que Rust (sanitize_class_name): sin acentos, sin simbolos, sin
+  // mayusculas, espacios y guiones como "_". "Gato"/"gato", "Perro!"/"Perro?",
+  // "Arbol"/"Árbol" o "mi gato"/"mi-gato" acaban en la misma carpeta en Windows.
   function classKey(name) {
     return String(name || '')
       .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^\w.\- ]/g, '_').trim().toLowerCase();
+      .replace(/[^\w.\- ]/g, '_').trim().replace(/^\.+|\.+$/g, '')
+      .replace(/[ -]/g, '_').toLowerCase();
   }
 
   function findDuplicateClassNames() {
@@ -323,7 +337,10 @@ window.addEventListener('drop', (e) => e.preventDefault());
   function createClassCard() {
     const id = 'cls_' + state.nextClassId;
     state.nextClassId++;
-    const defName = 'Clase_' + state.classes.length;
+    // Tras borrar clases, "Clase_<n>" podria repetirse: buscar el primer nombre libre.
+    let n = state.classes.length;
+    while (state.classes.some((c) => classKey(c.name) === classKey('Clase_' + n))) n++;
+    const defName = 'Clase_' + n;
     const cls = {
       id: id,
       name: defName,
@@ -976,10 +993,10 @@ window.addEventListener('drop', (e) => e.preventDefault());
       }
     } catch (e) {
       if (resName) resName.textContent = 'Error';
-      logLine('Invoke fallo: ' + e.message, 'error');
+      logLine('Inferencia fallida: ' + errMsg(e), 'error');
       showDialog({
-        title: 'Error',
-        message: e.message || String(e),
+        title: 'Error de inferencia',
+        message: errMsg(e),
         kind: 'error',
       });
     }
@@ -1032,6 +1049,12 @@ window.addEventListener('drop', (e) => e.preventDefault());
         return;
       }
 
+      // Entrenar de nuevo borra el modelo anterior (vive en %TEMP%).
+      if (state.hasModel && !state.exported) {
+        const go = confirm('Tienes un modelo entrenado sin exportar. Si entrenas de nuevo se borrara.\n\nEntrenar de todas formas?');
+        if (!go) return;
+      }
+
       // Marcar in-flight Y deshabilitar visualmente ANTES del invoke
       _isTrainingInFlight = true;
       btn.disabled = true;
@@ -1064,11 +1087,10 @@ window.addEventListener('drop', (e) => e.preventDefault());
       } catch (e) {
         _isTrainingInFlight = false;
         hideTrainingOverlay();
-        appendOverlayLog('Error: ' + e.message, 'error');
-        logLine('Error iniciando entrenamiento: ' + e.message, 'error');
+        logLine('Error iniciando entrenamiento: ' + errMsg(e), 'error');
         showDialog({
           title: 'Error iniciando entrenamiento',
-          message: e.message || String(e),
+          message: errMsg(e),
           kind: 'error',
         });
         updateTrainBadge();
@@ -1102,31 +1124,11 @@ window.addEventListener('drop', (e) => e.preventDefault());
           filters: [{ name: 'Modelo PyTorch', extensions: ['pt'] }],
         });
         if (!savePath) return;
-        const tauri = getTauriGlobal();
-        const fs = tauri && tauri.fs;
-        let success = false;
-        if (fs && fs.copyFile) {
-          try {
-            await fs.copyFile(state.bestPtPath, savePath);
-            success = true;
-          } catch (_) {}
-        }
-        if (!success && tauri && tauri.shell && tauri.shell.Command) {
-          try {
-            const cmd = new tauri.shell.Command(
-              'cmd',
-              ['/c', 'copy', '/Y', state.bestPtPath, savePath]
-            );
-            await cmd.execute();
-            success = true;
-          } catch (_) {}
-        }
-        if (!success) {
-          success = await invokeTauri('copy_best_pt', { from: state.bestPtPath, to: savePath })
-            .then(() => true)
-            .catch(() => false);
-        }
-        if (success) {
+        // Copia desde Rust: sin limites de "scope" del plugin fs (fallaba al guardar en D:\, USB...).
+        let copyError = null;
+        await invokeTauri('copy_best_pt', { from: state.bestPtPath, to: savePath })
+          .catch((e) => { copyError = errMsg(e); });
+        if (!copyError) {
           state.exported = true;
           logLine('Modelo exportado a: ' + savePath, 'success');
           showDialog({
@@ -1139,7 +1141,7 @@ window.addEventListener('drop', (e) => e.preventDefault());
           showDialog({
             title: 'Acceso manual',
             message:
-              'El exportador no pudo copiar el archivo automaticamente.\n\n' +
+              'No se pudo copiar el archivo: ' + copyError + '\n\n' +
               'Copia manualmente el archivo desde:\n' +
               state.bestPtPath +
               '\n\na la carpeta que prefieras.',
@@ -1149,7 +1151,7 @@ window.addEventListener('drop', (e) => e.preventDefault());
       } catch (e) {
         showDialog({
           title: 'Error exportando',
-          message: e.message || String(e),
+          message: errMsg(e),
           kind: 'error',
         });
       }
@@ -1287,7 +1289,11 @@ window.addEventListener('drop', (e) => e.preventDefault());
           });
           if (state.currentTestImage) runInference();
         } else {
+          // Rust ya borro el modelo anterior al empezar: no dejar exportar una ruta muerta.
           state.hasModel = false;
+          state.bestPtPath = null;
+          const exp = el('btn-export');
+          if (exp) exp.disabled = true;
           const err = r.error_message || 'Ocurrio un error durante el entrenamiento.';
           logLine('ENTRENAMIENTO FALLIDO: ' + err, 'error');
           showDialog({
@@ -1412,14 +1418,17 @@ window.addEventListener('drop', (e) => e.preventDefault());
       ? tauri.window.getCurrentWindow() : null;
     if (!win || typeof win.onCloseRequested !== 'function') return;
     await win.onCloseRequested(async (event) => {
-      const training = !el('training-overlay').classList.contains('hidden');
-      if (state.forceClose || training || !state.hasModel || state.exported) return;
+      const training = isTraining();
+      if (state.forceClose) return;
+      if (!training && (!state.hasModel || state.exported)) return;
       event.preventDefault();
       let ok = false;
       try {
         ok = await tauri.dialog.confirm(
-          'Entrenaste un modelo pero no lo has exportado. Si cierras ahora se perdera.\n\nCerrar de todas formas?',
-          { title: 'Modelo sin exportar', kind: 'warning' }
+          training
+            ? 'Hay un entrenamiento en curso. Si cierras ahora se cancelara.\n\nCerrar de todas formas?'
+            : 'Entrenaste un modelo pero no lo has exportado. Si cierras ahora se perdera.\n\nCerrar de todas formas?',
+          { title: training ? 'Entrenamiento en curso' : 'Modelo sin exportar', kind: 'warning' }
         );
       } catch (_) { ok = true; }
       if (ok) {
@@ -1432,9 +1441,15 @@ window.addEventListener('drop', (e) => e.preventDefault());
   // Busca una version nueva en GitHub Releases; falla en silencio si no hay red.
   async function checkForUpdate() {
     const tauri = getTauriGlobal();
+    let up = null;
     try {
-      const up = await invokeTauri('check_update');
-      if (!up) return;
+      up = await invokeTauri('check_update');
+    } catch (e) {
+      console.warn('Updater:', e); // sin red o GitHub caido: no molestar
+      return;
+    }
+    if (!up) return;
+    try {
       const ok = await tauri.dialog.confirm(
         'Hay una nueva version de DeepSight: ' + up.version + '.\n\n' +
         (up.notes ? up.notes + '\n\n' : '') +
@@ -1442,9 +1457,19 @@ window.addEventListener('drop', (e) => e.preventDefault());
         (state.hasModel && !state.exported ? '\n\nOjo: tu modelo sin exportar se perdera.' : ''),
         { title: 'Actualizacion disponible', kind: 'info' }
       );
-      if (ok) await invokeTauri('install_update');
+      if (!ok) return;
+      if (isTraining()) {
+        showDialog({ title: 'Actualizacion', message: 'Espera a que termine el entrenamiento y vuelve a abrir la app para actualizar.', kind: 'warning' });
+        return;
+      }
+      logLine('Descargando actualizacion ' + up.version + '...', 'info');
+      state.forceClose = true;
+      await invokeTauri('install_update');
     } catch (e) {
-      console.warn('Updater:', e);
+      // El usuario dijo que si: si falla, decirselo en vez de no hacer nada.
+      state.forceClose = false;
+      logLine('No se pudo actualizar: ' + errMsg(e), 'error');
+      showDialog({ title: 'No se pudo actualizar', message: errMsg(e) + '\n\nPuedes descargar la version nueva desde GitHub.', kind: 'error' });
     }
   }
 
@@ -1508,7 +1533,16 @@ window.addEventListener('drop', (e) => e.preventDefault());
     createClassCard();
     createClassCard();
 
-    logLine('DeepSight v2.0 - Listo para operar.', 'success');
+    // Version real del binario (asi se ve si la actualizacion se aplico).
+    let version = '';
+    try {
+      const tauri = getTauriGlobal();
+      if (tauri && tauri.app && tauri.app.getVersion) version = await tauri.app.getVersion();
+    } catch (_) {}
+    if (version) {
+      document.querySelectorAll('.brand-version, .splash-ver').forEach((n) => { n.textContent = 'v' + version; });
+    }
+    logLine(`DeepSight ${version ? 'v' + version : ''} - Listo para operar.`, 'success');
     logLine('Paso 1: Define al menos 2 clases. Paso 2: Arrastra imagenes. Paso 3: Entrena!', 'info');
   }
 

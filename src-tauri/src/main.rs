@@ -13,7 +13,8 @@ use tokio::sync::mpsc;
 use crate::process::{
     cleanup_legacy_temp_at_startup, cleanup_temp_files, find_python_interpreter,
     is_valid_image_extension, prepare_temp_dataset, resolve_project_root,
-    resolve_python_core_dir_with_app, run_inference, run_training, sanitize_filename,
+    resolve_python_core_dir_with_app, run_inference, run_training, sanitize_class_name,
+    sanitize_filename,
     InferenceResult, ProcessOutput, TrainingResult,
 };
 use crate::system_info::SystemInfo;
@@ -137,7 +138,9 @@ async fn start_training(
 
     let mut seen_names = std::collections::HashSet::new();
     for c in &classes {
-        if !seen_names.insert(sanitize_filename(c.name.trim()).to_lowercase()) {
+        // Misma funcion que nombra las carpetas del dataset: "a b" y "a_b" acaban
+        // en la misma carpeta y mezclarian sus imagenes.
+        if !seen_names.insert(sanitize_class_name(c.name.trim()).to_lowercase()) {
             return Err(format!(
                 "Hay dos clases con nombre igual o muy parecido a '{}'. Renombra una.",
                 c.name.trim()
@@ -636,7 +639,9 @@ fn main() {
             // kill_on_drop(true) no es suficiente si el runtime Tokio se destruye
             // antes de que el Drop del Child se ejecute. El kill() explícito garantiza
             // que el proceso no sobreviva consumiendo GPU/RAM.
-            if let WindowEvent::CloseRequested { .. } = event {
+            // Destroyed y no CloseRequested: el JS puede cancelar el cierre (dialogo
+            // "entrenamiento en curso") y no debemos matar Python si el usuario se arrepiente.
+            if let WindowEvent::Destroyed = event {
                 if let Ok(pid_guard) = window.app_handle().state::<AppState>().active_python_pid.lock() {
                     if let Some(pid) = *pid_guard {
                         #[cfg(windows)]

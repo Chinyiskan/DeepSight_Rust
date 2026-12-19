@@ -601,6 +601,9 @@ def main():
             scale=hp["scale"],
             hsv_v=hp["brightness"],
             pretrained=True,
+            # Las graficas obligan a descargar Arial.Unicode.ttf (22 MB) aunque
+            # YOLO_OFFLINE este activo: sin internet el entrenamiento fallaria.
+            plots=False,
             device=TRAIN_DEVICE,
             project=str(runs_output_dir),
             name="train_output",

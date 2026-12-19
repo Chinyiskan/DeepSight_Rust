@@ -473,8 +473,9 @@ def main():
                 torch.cuda.synchronize()
         except Exception:
             pass
-
-    sys.exit(exit_code)
+        # Dentro del finally: los `return` tempranos de error tambien salen con
+        # su codigo (antes salian con 0 y parecian exitos).
+        sys.exit(exit_code)
 
 
 
