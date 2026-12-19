@@ -586,8 +586,20 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "No hay actualizaciones disponibles.".to_string())?;
+    // Progreso para el boton de la barra superior.
+    let mut downloaded: u64 = 0;
+    let progress_app = app.clone();
     update
-        .download_and_install(|_, _| {}, || {})
+        .download_and_install(
+            move |chunk, total| {
+                downloaded += chunk as u64;
+                let _ = progress_app.emit(
+                    "update:progress",
+                    serde_json::json!({ "downloaded": downloaded, "total": total }),
+                );
+            },
+            || {},
+        )
         .await
         .map_err(|e| e.to_string())?;
     app.restart();

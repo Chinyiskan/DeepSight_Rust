@@ -1447,8 +1447,8 @@ window.addEventListener('drop', (e) => e.preventDefault());
   }
 
   // Busca una version nueva en GitHub Releases; falla en silencio si no hay red.
+  // Si la hay, muestra un boton discreto en la barra (no un dialogo).
   async function checkForUpdate() {
-    const tauri = getTauriGlobal();
     let up = null;
     try {
       up = await invokeTauri('check_update');
@@ -1457,28 +1457,57 @@ window.addEventListener('drop', (e) => e.preventDefault());
       return;
     }
     if (!up) return;
-    try {
-      const ok = await tauri.dialog.confirm(
-        'Hay una nueva version de DeepSight: ' + up.version + '.\n\n' +
-        (up.notes ? up.notes + '\n\n' : '') +
-        'Quieres actualizar ahora? La app se reiniciara.' +
-        (state.hasModel && !state.exported ? '\n\nOjo: tu modelo sin exportar se perdera.' : ''),
-        { title: 'Actualizacion disponible', kind: 'info' }
-      );
-      if (!ok) return;
+
+    // Nada de ventanas: un boton discreto en la barra. El usuario decide cuando.
+    const btn = el('btn-update');
+    const txt = el('update-pill-text');
+    if (!btn || !txt) return;
+    const idleText = 'Actualizacion disponible · v' + up.version;
+    const setIdle = (text, isError) => {
+      btn.disabled = false;
+      btn.classList.toggle('is-error', !!isError);
+      txt.textContent = text;
+    };
+    setIdle(idleText);
+    btn.title = (up.notes ? up.notes + '\n\n' : '') + 'Clic para descargar e instalar. La app se reiniciara.';
+    btn.setAttribute('aria-label', idleText + '. Clic para instalar.');
+    btn.classList.remove('hidden');
+    logLine('Hay una version nueva (v' + up.version + '). Usa el boton de arriba a la derecha cuando quieras.', 'info');
+
+    listenTauriEvent('update:progress', (evt) => {
+      const p = (evt && evt.payload) || {};
+      txt.textContent = p.total
+        ? 'Descargando ' + Math.min(100, Math.round((p.downloaded / p.total) * 100)) + '%'
+        : 'Descargando...';
+    }).catch(() => {});
+
+    btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
       if (isTraining()) {
-        showDialog({ title: 'Actualizacion', message: 'Espera a que termine el entrenamiento y vuelve a abrir la app para actualizar.', kind: 'warning' });
+        logLine('Espera a que termine el entrenamiento para actualizar.', 'warning');
+        txt.textContent = 'Termina el entrenamiento primero';
+        setTimeout(() => setIdle(idleText), 2500);
         return;
       }
-      logLine('Descargando actualizacion ' + up.version + '...', 'info');
+      // Unico caso que merece confirmacion: se perderia trabajo.
+      if (state.hasModel && !state.exported &&
+          !confirm('Tu modelo no esta exportado y se perdera al reiniciar.\n\nActualizar de todas formas?')) {
+        return;
+      }
+      btn.disabled = true;
+      btn.classList.remove('is-error');
+      txt.textContent = 'Descargando...';
+      logLine('Descargando actualizacion v' + up.version + '...', 'info');
       state.forceClose = true;
-      await invokeTauri('install_update');
-    } catch (e) {
-      // El usuario dijo que si: si falla, decirselo en vez de no hacer nada.
-      state.forceClose = false;
-      logLine('No se pudo actualizar: ' + errMsg(e), 'error');
-      showDialog({ title: 'No se pudo actualizar', message: errMsg(e) + '\n\nPuedes descargar la version nueva desde GitHub.', kind: 'error' });
-    }
+      try {
+        await invokeTauri('install_update');
+        txt.textContent = 'Reiniciando...';
+      } catch (e) {
+        state.forceClose = false;
+        logLine('No se pudo actualizar: ' + errMsg(e), 'error');
+        setIdle('Fallo la actualizacion · Reintentar', true);
+      }
+    });
   }
 
   async function boot() {
