@@ -33,7 +33,7 @@ window.addEventListener('drop', (e) => e.preventDefault());
   const TOTAL_EPOCHS_FALLBACK = 15;
   const MIN_IMAGES_PER_CLASS = 5;
   const REQS_SEEN_KEY = 'deepsight_reqs_seen_v1';
-  const REQS_WAIT_SECONDS = 90;
+  const REQS_WAIT_SECONDS = 20;
 
   const state = {
     classes: [],
