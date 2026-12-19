@@ -440,6 +440,9 @@ pub async fn run_training(
         .arg(temp_dataset.to_string_lossy().to_string())
         .arg(project_root.to_string_lossy().to_string())
         .arg(&classes_arg)
+        // Sin esto Python en Windows escribe en cp1252 y las tildes rompen el pipe.
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -488,9 +491,13 @@ pub async fn run_training(
     let captured_best_pt_writer = Arc::clone(&captured_best_pt);
 
     let stdout_task = tokio::spawn(async move {
-        let reader = BufReader::new(stdout);
-        let mut lines = reader.lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        // Lectura por bytes + lossy: una linea con UTF-8 invalido ya no corta el
+        // lector (eso cerraba el pipe y Python moria con OSError 22).
+        let mut reader = BufReader::new(stdout);
+        let mut buf = Vec::new();
+        while reader.read_until(b'\n', &mut buf).await.map_or(false, |n| n > 0) {
+            let line = String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_string();
+            buf.clear();
             let output = parse_python_line(&line);
             // Capturar best_pt_path desde el evento "complete" antes de enviarlo al canal.
             if output.line_type == "complete" {
@@ -505,9 +512,11 @@ pub async fn run_training(
     });
 
     let stderr_task = tokio::spawn(async move {
-        let reader = BufReader::new(stderr);
-        let mut lines = reader.lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut reader = BufReader::new(stderr);
+        let mut buf = Vec::new();
+        while reader.read_until(b'\n', &mut buf).await.map_or(false, |n| n > 0) {
+            let line = String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_string();
+            buf.clear();
             if line.trim().is_empty() {
                 continue;
             }
@@ -652,6 +661,8 @@ pub async fn run_inference(
         .arg(model_path.to_string_lossy().to_string())
         .arg(image_path.to_string_lossy().to_string())
         .arg(&classes_arg)
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);

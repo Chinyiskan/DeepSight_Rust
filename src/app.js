@@ -619,14 +619,6 @@ window.addEventListener('drop', (e) => e.preventDefault());
 
   function bindDropzone(dz, cls, fileList, countEl, badgeEl) {
     dz.addEventListener('click', async () => {
-      if (isAdminMode()) {
-        showDialog({
-          title: 'Modo Administrador',
-          message: 'El selector de archivos esta deshabilitado en modo Administrador. Ejecuta la app sin privilegios para elegir archivos.',
-          kind: 'warning',
-        });
-        return;
-      }
       try {
         const sel = await openDialog({
           multiple: true,
@@ -665,7 +657,7 @@ window.addEventListener('drop', (e) => e.preventDefault());
       if (isAdminMode()) {
         showDialog({
           title: 'Modo Administrador',
-          message: 'Arrastrar y soltar esta inhabilitado en Modo Administrador por seguridad de Windows (UIPI). Cierra y abre la app normalmente para usar Drag & Drop.',
+          message: 'Arrastrar y soltar no funciona en Modo Administrador (Windows UIPI). Haz clic en la zona para elegir las imagenes, o abre la app sin Administrador.',
           kind: 'warning',
         });
         return;
@@ -896,14 +888,6 @@ window.addEventListener('drop', (e) => e.preventDefault());
     const setTestImage = loadTestImagePath;
 
     dz.addEventListener('click', async () => {
-      if (isAdminMode()) {
-        showDialog({
-          title: 'Modo Administrador',
-          message: 'Usa el modo normal para cargar imagenes de prueba.',
-          kind: 'warning',
-        });
-        return;
-      }
       try {
         const sel = await openDialog({
           multiple: false,
@@ -937,7 +921,7 @@ window.addEventListener('drop', (e) => e.preventDefault());
       if (isAdminMode()) {
         showDialog({
           title: 'Modo Administrador',
-          message: 'Drag & Drop inhabilitado en modo Administrador.',
+          message: 'Arrastrar y soltar no funciona en modo Administrador. Haz clic en la zona para elegir la imagen.',
           kind: 'warning',
         });
         return;
@@ -1445,6 +1429,25 @@ window.addEventListener('drop', (e) => e.preventDefault());
     });
   }
 
+  // Busca una version nueva en GitHub Releases; falla en silencio si no hay red.
+  async function checkForUpdate() {
+    const tauri = getTauriGlobal();
+    try {
+      const up = await invokeTauri('check_update');
+      if (!up) return;
+      const ok = await tauri.dialog.confirm(
+        'Hay una nueva version de DeepSight: ' + up.version + '.\n\n' +
+        (up.notes ? up.notes + '\n\n' : '') +
+        'Quieres actualizar ahora? La app se reiniciara.' +
+        (state.hasModel && !state.exported ? '\n\nOjo: tu modelo sin exportar se perdera.' : ''),
+        { title: 'Actualizacion disponible', kind: 'info' }
+      );
+      if (ok) await invokeTauri('install_update');
+    } catch (e) {
+      console.warn('Updater:', e);
+    }
+  }
+
   async function boot() {
     const hwTxt = el('hw-info-text');
     if (hwTxt) hwTxt.textContent = 'Iniciando...';
@@ -1466,6 +1469,7 @@ window.addEventListener('drop', (e) => e.preventDefault());
     }, splashDelay);
 
     if (hasTauri()) {
+      setTimeout(checkForUpdate, 3000);
       try {
         const info = await invokeTauri('get_system_info');
         setHwBadge(info);

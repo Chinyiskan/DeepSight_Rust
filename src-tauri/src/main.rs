@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_updater::UpdaterExt;
 use tokio::sync::mpsc;
 
 use crate::process::{
@@ -551,7 +552,80 @@ fn copy_best_pt(from: String, to: String) -> Result<(), String> {
         .map_err(|e| format!("No se pudo copiar: {}", e))
 }
 
+#[derive(Serialize)]
+struct UpdateInfo {
+    version: String,
+    notes: Option<String>,
+}
+
+/// Consulta el latest.json de GitHub Releases. None = ya estas al dia.
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
+    let update = app
+        .updater()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(update.map(|u| UpdateInfo {
+        version: u.version,
+        notes: u.body,
+    }))
+}
+
+/// Descarga, verifica la firma e instala; luego reinicia la app.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    let update = app
+        .updater()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "No hay actualizaciones disponibles.".to_string())?;
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    app.restart();
+}
+
+/// Windows (UIPI) bloquea arrastrar desde el Explorador hacia una ventana elevada,
+/// y no hay forma de evitarlo desde dentro. Si arrancamos como admin (p.ej. lanzados
+/// por el instalador), nos reabrimos via explorer.exe, que hereda su token normal.
+/// Devuelve true si se lanzo la copia normal y este proceso debe salir.
+#[cfg(all(windows, not(debug_assertions)))]
+fn relaunch_unelevated() -> bool {
+    if !crate::system_info::is_elevated() {
+        return false;
+    }
+    // Si explorer tambien es admin (UAC apagado), la copia nueva volveria elevada:
+    // el marcador reciente corta el bucle y nos quedamos con el aviso del banner.
+    let marker = std::env::temp_dir().join("deepsight_relaunch.marker");
+    let recent = std::fs::metadata(&marker)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map_or(false, |d| d.as_secs() < 20);
+    if recent {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let _ = std::fs::write(&marker, b"");
+    std::process::Command::new("explorer.exe")
+        .arg(&exe)
+        .spawn()
+        .is_ok()
+}
+
 fn main() {
+    #[cfg(all(windows, not(debug_assertions)))]
+    if relaunch_unelevated() {
+        return;
+    }
+
     let startup_root = resolve_project_root()
         .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     cleanup_legacy_temp_at_startup(&startup_root);
@@ -596,6 +670,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             get_system_info,
@@ -608,6 +683,8 @@ fn main() {
             run_test_inference,
             clear_trained_model,
             copy_best_pt,
+            check_update,
+            install_update,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {
