@@ -7,8 +7,15 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 } # historial y tags para armar las notas
       - uses: pnpm/action-setup@v4
         with: { version: 11 }
       - uses: actions/setup-node@v4
@@ -17,6 +24,18 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with: { workspaces: src-tauri }
       - run: pnpm install --frozen-lockfile
+
+      # Notas de la version = asuntos de los commits desde el tag anterior.
+      # Es lo que se ve al pasar el mouse por el boton de actualizacion.
+      - name: Notas de la version
+        id: notes
+        run: |
+          PREV=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
+          RANGE=${PREV:+$PREV..}$TAG
+          BODY=$(git log --no-merges --pretty='- %s' "$RANGE" | grep -vE '^- (ci|chore|docs)(\(|:)' || true)
+          [ -z "$BODY" ] && BODY="- Mejoras internas."
+          { echo 'body<<EOF'; echo "$BODY"; echo 'EOF'; } >> "$GITHUB_OUTPUT"
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -25,5 +44,24 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: DeepSight ${{ github.ref_name }}
-          releaseBody: Actualizacion de DeepSight.
+          releaseBody: ${{ steps.notes.outputs.body }}
           includeUpdaterJson: true
+
+      # Copia con nombre fijo: el enlace .../releases/latest/download/DeepSight-Setup.exe
+      # del README siempre baja la ultima version.
+      - name: Instalador con nombre fijo
+        run: |
+          cp src-tauri/target/release/bundle/nsis/*-setup.exe DeepSight-Setup.exe
+          gh release upload "$TAG" DeepSight-Setup.exe --clobber
+
+      # Solo se conservan los 2 ultimos releases (el actual y uno para volver atras).
+      # Las apps instaladas leen latest.json del ultimo, asi que borrar los viejos
+      # no rompe nada. Los tags se quedan en git.
+      - name: Borrar releases viejos
+        run: |
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .[2:][].tagName' |
+          while read -r old; do
+            [ "$old" = "$TAG" ] && continue
+            gh release delete "$old" --yes && echo "Borrado $old"
+          done

@@ -6,6 +6,14 @@
 ![Ultralytics YOLO](https://img.shields.io/badge/YOLO-Ultralytics%20YOLO11%2Fv8-green)
 ![License](https://img.shields.io/badge/License-ISC-brightgreen)
 
+## ⬇️ Descargar
+
+**[Descargar DeepSight para Windows](https://github.com/Chinyiskan/DeepSight_Rust/releases/latest/download/DeepSight-Setup.exe)**
+
+Ese enlace siempre baja la última versión. Solo se instala una vez: las actualizaciones llegan solas dentro de la app, con el botón **"Actualizacion disponible"** de la barra superior. Antes de usarla revisa los [requisitos](#-requisitos-para-usuarios-alumnos).
+
+---
+
 > **Documentación Orientada a Agentes de IA y Desarrolladores**  
 > Este documento detalla la arquitectura integral, tecnologías, dependencias, flujos de datos e interfaz IPC de **DeepSight**, diseñado para que tanto desarrolladores humanos como **agentes de Inteligencia Artificial** puedan comprender e interactuar rápidamente con el proyecto en todos sus niveles de abstracción.
 
@@ -250,6 +258,14 @@ Reglas para entrenar: mínimo **2 clases**, mínimo **5 imágenes por clase** (m
   ```bash
   pnpm tauri build
   ```
+
+### Publicar una versión (llega sola a todos por el actualizador)
+
+1. Sube la versión en `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json` (las tres iguales).
+2. Haz commit y sube un tag: `git tag v2.0.8 && git push origin main v2.0.8`.
+3. El workflow `.github/workflows/release.yml` compila, firma, publica el release con `latest.json` y `DeepSight-Setup.exe`, y borra los releases viejos (deja los 2 últimos).
+
+Las notas de la versión salen de los asuntos de los commits desde el tag anterior (se omiten `ci:`, `chore:` y `docs:`), así que conviene escribirlos pensando en el usuario. La firma necesita el secret `TAURI_SIGNING_PRIVATE_KEY` del repositorio.
 
 ---
 
