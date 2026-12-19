@@ -1379,14 +1379,21 @@ window.addEventListener('drop', (e) => e.preventDefault());
   }
 
   // Primera vez: ventana que no se puede cerrar hasta pasado el tiempo de lectura.
+  // Devuelve una promesa que se resuelve cuando el usuario la cierra (o al instante
+  // si ya la vio), para que el aviso de actualizacion no salga encima.
   function maybeShowFirstRunModal() {
     let seen = false;
     try { seen = localStorage.getItem(REQS_SEEN_KEY) === '1'; } catch (_) {}
-    if (seen) return;
+    if (seen) return Promise.resolve();
     const modal = el('reqs-modal');
     const accept = el('reqs-accept');
     const countdown = el('reqs-countdown');
-    if (!modal || !accept) return;
+    if (!modal || !accept) return Promise.resolve();
+    // Se marca como vista al mostrarla, no al pulsar "Entendido": si la app se
+    // cierra o se actualiza a mitad de la cuenta, no vuelve a obligar a esperar.
+    try { localStorage.setItem(REQS_SEEN_KEY, '1'); } catch (_) {}
+    let resolveClosed;
+    const closed = new Promise((r) => { resolveClosed = r; });
     // Esc no puede cerrarla; no hay boton X ni clic-fuera.
     modal.addEventListener('keydown', (e) => e.preventDefault());
     setTimeout(() => {
@@ -1406,9 +1413,10 @@ window.addEventListener('drop', (e) => e.preventDefault());
       tick();
     }, hasTauri() ? 1500 : 600);
     accept.addEventListener('click', () => {
-      try { localStorage.setItem(REQS_SEEN_KEY, '1'); } catch (_) {}
       modal.classList.add('hidden');
+      resolveClosed();
     });
+    return closed;
   }
 
   // El modelo vive en %TEMP% y se borra: avisar al cerrar si no se exporto.
@@ -1494,7 +1502,6 @@ window.addEventListener('drop', (e) => e.preventDefault());
     }, splashDelay);
 
     if (hasTauri()) {
-      setTimeout(checkForUpdate, 3000);
       try {
         const info = await invokeTauri('get_system_info');
         setHwBadge(info);
@@ -1527,7 +1534,9 @@ window.addEventListener('drop', (e) => e.preventDefault());
     }
 
     refreshRequirements();
-    maybeShowFirstRunModal();
+    // El aviso de update espera a que se cierre la introduccion (no se apilan).
+    const firstRunDone = maybeShowFirstRunModal();
+    if (hasTauri()) firstRunDone.then(() => setTimeout(checkForUpdate, 3000));
 
     el('btn-add-class').addEventListener('click', () => createClassCard());
     createClassCard();
